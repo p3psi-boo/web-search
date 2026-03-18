@@ -11,4 +11,5 @@ bin/
 
 # Local tooling
 .pi/
+.ralph/
 
