@@ -20,6 +20,10 @@
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             go
+            just
+
+            # Toolchain (needed when CGO is enabled)
+            gcc
 
             # LSP / IDE
             gopls
