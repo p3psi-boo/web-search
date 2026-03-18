@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -12,15 +13,33 @@ import (
 
 // Searcher abstracts the upstream search implementation (e.g. SearxNG).
 type Searcher interface {
-	Search(ctx context.Context, query string) ([]api.Result, error)
+	Search(ctx context.Context, req api.SearchRequest) ([]api.Result, error)
+}
+
+type Option func(*Server)
+
+func WithAuthRequired(required bool) Option {
+	return func(s *Server) { s.requireAuthHeader = required }
 }
 
 // New constructs the HTTP handler for the web-search server.
-func New(searcher Searcher) http.Handler {
-	s := &Server{searcher: searcher}
+func New(keywordSearcher, semanticSearcher Searcher, opts ...Option) http.Handler {
+	s := &Server{
+		keywordSearcher:   keywordSearcher,
+		semanticSearcher:  semanticSearcher,
+		requireAuthHeader: true,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /search", s.withAuth(http.HandlerFunc(s.handleSearch)))
+	mux.Handle("POST /search/keyword", s.wrapAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleSearch(w, r, "keyword", s.keywordSearcher)
+	})))
+	mux.Handle("POST /search/semantic", s.wrapAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleSearch(w, r, "semantic", s.semanticSearcher)
+	})))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -29,10 +48,15 @@ func New(searcher Searcher) http.Handler {
 }
 
 type Server struct {
-	searcher Searcher
+	keywordSearcher   Searcher
+	semanticSearcher  Searcher
+	requireAuthHeader bool
 }
 
-func (s *Server) withAuth(next http.Handler) http.Handler {
+func (s *Server) wrapAuth(next http.Handler) http.Handler {
+	if !s.requireAuthHeader {
+		return next
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 			writeJSONError(w, http.StatusUnauthorized, "missing Authorization header")
@@ -42,7 +66,12 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, mode string, searcher Searcher) {
+	if searcher == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s search is not configured", mode))
+		return
+	}
+
 	var req api.SearchRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -51,15 +80,20 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := strings.TrimSpace(req.Query)
-	if q == "" {
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" {
 		writeJSONError(w, http.StatusBadRequest, "query is required")
 		return
 	}
+	if req.Platform != "" {
+		req.Platform = strings.TrimSpace(req.Platform)
+	}
+	if req.Model != "" {
+		req.Model = strings.TrimSpace(req.Model)
+	}
 
-	results, err := s.searcher.Search(r.Context(), q)
+	results, err := searcher.Search(r.Context(), req)
 	if err != nil {
-		// For this service, upstream failures should be surfaced as 502.
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			writeJSONError(w, http.StatusBadGateway, "upstream request canceled")
 			return

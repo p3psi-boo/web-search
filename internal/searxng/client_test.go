@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"web-search/internal/api"
 )
 
 func TestNew_RequiresBaseURL(t *testing.T) {
@@ -44,7 +46,7 @@ func TestClient_Search_MapsResults(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	results, err := c.Search(context.Background(), "golang")
+	results, err := c.Search(context.Background(), api.SearchRequest{Query: "golang"})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}

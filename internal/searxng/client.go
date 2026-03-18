@@ -19,7 +19,17 @@ type Client struct {
 	httpClient *http.Client
 }
 
-func New(baseURL string) (*Client, error) {
+type Option func(*Client)
+
+func WithTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.httpClient.Timeout = d
+		}
+	}
+}
+
+func New(baseURL string, opts ...Option) (*Client, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return nil, fmt.Errorf("searxng base URL is required")
@@ -28,27 +38,35 @@ func New(baseURL string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse searxng base URL: %w", err)
 	}
-	return &Client{
+
+	c := &Client{
 		baseURL: u,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 		},
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	if c.httpClient.Timeout <= 0 {
+		c.httpClient.Timeout = 15 * time.Second
+	}
+	return c, nil
 }
 
-func (c *Client) Search(ctx context.Context, query string) ([]api.Result, error) {
+func (c *Client) Search(ctx context.Context, searchReq api.SearchRequest) ([]api.Result, error) {
 	searchURL := c.baseURL.ResolveReference(&url.URL{Path: "/search"})
 	q := searchURL.Query()
-	q.Set("q", query)
+	q.Set("q", searchReq.Query)
 	q.Set("format", "json")
 	searchURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL.String(), nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("do request: %w", err)
 	}

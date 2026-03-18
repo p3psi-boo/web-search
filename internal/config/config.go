@@ -1,0 +1,250 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+// Config is the root config for web-search-server.
+//
+// TOML layout example:
+//
+//	[server]
+//	addr = "0.0.0.0:8080"
+//	require_auth_header = true
+//
+//	[keyword]
+//	providers = ["metaso", "searxng"]
+//	max_results = 0
+//
+//	[semantic]
+//	providers = ["grok"]
+//	max_results = 0
+//
+//	[metaso]
+//	base_url = "https://metaso.cn"
+//	keys = ["mk-...", "mk-..."]
+//	timeout_seconds = 20
+//
+//	[metaso.params]
+//	scope = "webpage"
+//	size = 10
+//	include_summary = false
+//	include_raw_content = false
+//	concise_snippet = false
+//
+//	[searxng]
+//	base_url = "http://127.0.0.1:8888"
+//	timeout_seconds = 15
+//
+//	[grok]
+//	base_url = "https://api.x.ai"
+//	api_key = "xai-..."
+//	model = "grok-4.1-fast"
+//	timeout_seconds = 30
+type Config struct {
+	Server   ServerConfig     `toml:"server"`
+	Keyword  SearchModeConfig `toml:"keyword"`
+	Semantic SearchModeConfig `toml:"semantic"`
+	Metaso   MetasoConfig     `toml:"metaso"`
+	Searx    SearxngConfig    `toml:"searxng"`
+	Grok     GrokConfig       `toml:"grok"`
+}
+
+type ServerConfig struct {
+	Addr              string `toml:"addr"`
+	RequireAuthHeader *bool  `toml:"require_auth_header"`
+}
+
+type SearchModeConfig struct {
+	Providers  []string `toml:"providers"`
+	MaxResults int      `toml:"max_results"`
+}
+
+type MetasoConfig struct {
+	BaseURL        string       `toml:"base_url"`
+	Keys           []string     `toml:"keys"`
+	TimeoutSeconds int          `toml:"timeout_seconds"`
+	Params         MetasoParams `toml:"params"`
+}
+
+type MetasoParams struct {
+	Scope             string `toml:"scope"`
+	Size              int    `toml:"size"`
+	IncludeSummary    bool   `toml:"include_summary"`
+	IncludeRawContent bool   `toml:"include_raw_content"`
+	ConciseSnippet    bool   `toml:"concise_snippet"`
+}
+
+type SearxngConfig struct {
+	BaseURL        string `toml:"base_url"`
+	TimeoutSeconds int    `toml:"timeout_seconds"`
+}
+
+type GrokConfig struct {
+	BaseURL        string `toml:"base_url"`
+	APIKey         string `toml:"api_key"`
+	Model          string `toml:"model"`
+	TimeoutSeconds int    `toml:"timeout_seconds"`
+	SystemPrompt   string `toml:"system_prompt"`
+}
+
+func Load(path string) (*Config, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("config path is required")
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var c Config
+	if err := toml.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("parse toml: %w", err)
+	}
+
+	applyDefaults(&c)
+	if err := validate(&c); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func applyDefaults(c *Config) {
+	if strings.TrimSpace(c.Server.Addr) == "" {
+		c.Server.Addr = "0.0.0.0:8080"
+	}
+	if c.Server.RequireAuthHeader == nil {
+		v := true
+		c.Server.RequireAuthHeader = &v
+	}
+
+	if strings.TrimSpace(c.Metaso.BaseURL) == "" {
+		c.Metaso.BaseURL = "https://metaso.cn"
+	}
+	if strings.TrimSpace(c.Metaso.Params.Scope) == "" {
+		c.Metaso.Params.Scope = "webpage"
+	}
+	if c.Metaso.Params.Size == 0 {
+		c.Metaso.Params.Size = 10
+	}
+	if c.Metaso.TimeoutSeconds == 0 {
+		c.Metaso.TimeoutSeconds = 20
+	}
+
+	if c.Searx.TimeoutSeconds == 0 {
+		c.Searx.TimeoutSeconds = 15
+	}
+
+	if strings.TrimSpace(c.Grok.BaseURL) == "" {
+		c.Grok.BaseURL = strings.TrimSpace(os.Getenv("GROK_API_URL"))
+	}
+	if strings.TrimSpace(c.Grok.BaseURL) == "" {
+		c.Grok.BaseURL = "https://api.x.ai"
+	}
+	if strings.TrimSpace(c.Grok.APIKey) == "" {
+		c.Grok.APIKey = strings.TrimSpace(os.Getenv("GROK_API_KEY"))
+	}
+	if strings.TrimSpace(c.Grok.Model) == "" {
+		c.Grok.Model = strings.TrimSpace(os.Getenv("GROK_MODEL"))
+	}
+	if strings.TrimSpace(c.Grok.Model) == "" {
+		c.Grok.Model = "grok-4.1-fast"
+	}
+	if c.Grok.TimeoutSeconds == 0 {
+		c.Grok.TimeoutSeconds = 30
+	}
+
+	if len(c.Keyword.Providers) == 0 {
+		providers := make([]string, 0, 2)
+		if len(c.Metaso.Keys) > 0 {
+			providers = append(providers, "metaso")
+		}
+		if strings.TrimSpace(c.Searx.BaseURL) != "" {
+			providers = append(providers, "searxng")
+		}
+		c.Keyword.Providers = providers
+	}
+
+	if len(c.Semantic.Providers) == 0 && strings.TrimSpace(c.Grok.APIKey) != "" {
+		c.Semantic.Providers = []string{"grok"}
+	}
+}
+
+func validate(c *Config) error {
+	if strings.TrimSpace(c.Server.Addr) == "" {
+		return fmt.Errorf("server.addr is required")
+	}
+	if c.Keyword.MaxResults < 0 {
+		return fmt.Errorf("keyword.max_results must be >= 0")
+	}
+	if c.Semantic.MaxResults < 0 {
+		return fmt.Errorf("semantic.max_results must be >= 0")
+	}
+	if len(c.Keyword.Providers) == 0 && len(c.Semantic.Providers) == 0 {
+		return fmt.Errorf("both keyword.providers and semantic.providers are empty and no providers could be inferred")
+	}
+
+	if err := validateProviders("keyword", c.Keyword.Providers, c); err != nil {
+		return err
+	}
+	if err := validateProviders("semantic", c.Semantic.Providers, c); err != nil {
+		return err
+	}
+
+	if c.Server.RequireAuthHeader == nil {
+		return errors.New("server.require_auth_header is nil (internal error)")
+	}
+	return nil
+}
+
+func validateProviders(mode string, providers []string, c *Config) error {
+	seen := map[string]bool{}
+	for _, p := range providers {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if seen[p] {
+			return fmt.Errorf("%s.providers contains duplicate %q", mode, p)
+		}
+		seen[p] = true
+
+		switch mode {
+		case "keyword":
+			switch p {
+			case "metaso":
+				if len(c.Metaso.Keys) == 0 {
+					return fmt.Errorf("metaso.keys is required when using keyword provider metaso")
+				}
+			case "searxng":
+				if strings.TrimSpace(c.Searx.BaseURL) == "" {
+					return fmt.Errorf("searxng.base_url is required when using keyword provider searxng")
+				}
+			default:
+				return fmt.Errorf("unknown keyword provider %q (supported: metaso,searxng)", p)
+			}
+		case "semantic":
+			switch p {
+			case "grok":
+				if strings.TrimSpace(c.Grok.APIKey) == "" {
+					return fmt.Errorf("grok.api_key is required when using semantic provider grok")
+				}
+				if strings.TrimSpace(c.Grok.BaseURL) == "" {
+					return fmt.Errorf("grok.base_url is required when using semantic provider grok")
+				}
+			default:
+				return fmt.Errorf("unknown semantic provider %q (supported: grok)", p)
+			}
+		default:
+			return fmt.Errorf("unknown search mode %q", mode)
+		}
+	}
+	return nil
+}

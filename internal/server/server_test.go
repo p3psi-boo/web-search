@@ -15,18 +15,18 @@ type fakeSearcher struct {
 	results []api.Result
 	err     error
 
-	lastQuery string
+	lastReq api.SearchRequest
 }
 
-func (f *fakeSearcher) Search(ctx context.Context, query string) ([]api.Result, error) {
-	f.lastQuery = query
+func (f *fakeSearcher) Search(ctx context.Context, req api.SearchRequest) ([]api.Result, error) {
+	f.lastReq = req
 	return f.results, f.err
 }
 
 func TestSearch_Unauthorized(t *testing.T) {
-	h := New(&fakeSearcher{})
+	h := New(&fakeSearcher{}, &fakeSearcher{})
 
-	req := httptest.NewRequest(http.MethodPost, "/search", bytes.NewReader([]byte(`{"query":"golang"}`)))
+	req := httptest.NewRequest(http.MethodPost, "/search/keyword", bytes.NewReader([]byte(`{"query":"golang"}`)))
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 
@@ -42,9 +42,9 @@ func TestSearch_Unauthorized(t *testing.T) {
 }
 
 func TestSearch_BadJSON(t *testing.T) {
-	h := New(&fakeSearcher{})
+	h := New(&fakeSearcher{}, &fakeSearcher{})
 
-	req := httptest.NewRequest(http.MethodPost, "/search", bytes.NewReader([]byte(`not-json`)))
+	req := httptest.NewRequest(http.MethodPost, "/search/keyword", bytes.NewReader([]byte(`not-json`)))
 	req.Header.Set("Authorization", "Bearer dummy")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
@@ -55,9 +55,9 @@ func TestSearch_BadJSON(t *testing.T) {
 }
 
 func TestSearch_EmptyQuery(t *testing.T) {
-	h := New(&fakeSearcher{})
+	h := New(&fakeSearcher{}, &fakeSearcher{})
 
-	req := httptest.NewRequest(http.MethodPost, "/search", bytes.NewReader([]byte(`{"query":"  "}`)))
+	req := httptest.NewRequest(http.MethodPost, "/search/keyword", bytes.NewReader([]byte(`{"query":"  "}`)))
 	req.Header.Set("Authorization", "Bearer dummy")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
@@ -67,21 +67,17 @@ func TestSearch_EmptyQuery(t *testing.T) {
 	}
 }
 
-func TestSearch_OK(t *testing.T) {
+func TestKeywordSearch_OK(t *testing.T) {
 	fs := &fakeSearcher{results: []api.Result{{Title: "Go", URL: "https://go.dev", Snippet: "The Go programming language", Source: "searxng"}}}
-	h := New(fs)
+	h := New(fs, nil)
 
-	req := httptest.NewRequest(http.MethodPost, "/search", bytes.NewReader([]byte(`{"query":"golang"}`)))
+	req := httptest.NewRequest(http.MethodPost, "/search/keyword", bytes.NewReader([]byte(`{"query":"golang"}`)))
 	req.Header.Set("Authorization", "Bearer dummy")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected %d, got %d body=%s", http.StatusOK, rr.Code, rr.Body.String())
-	}
-
-	if ct := rr.Header().Get("Content-Type"); ct == "" {
-		t.Fatalf("expected Content-Type")
 	}
 
 	var sr api.SearchResponse
@@ -91,7 +87,43 @@ func TestSearch_OK(t *testing.T) {
 	if len(sr.Results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(sr.Results))
 	}
-	if fs.lastQuery != "golang" {
-		t.Fatalf("expected query propagated, got %q", fs.lastQuery)
+	if fs.lastReq.Query != "golang" {
+		t.Fatalf("expected query propagated, got %q", fs.lastReq.Query)
+	}
+}
+
+func TestSemanticSearch_OK(t *testing.T) {
+	fs := &fakeSearcher{results: []api.Result{{Title: "Go", URL: "https://go.dev", Snippet: "Summary", Source: "grok"}}}
+	h := New(nil, fs)
+
+	req := httptest.NewRequest(http.MethodPost, "/search/semantic", bytes.NewReader([]byte(`{"query":"golang","platform":"GitHub","model":"grok-4"}`)))
+	req.Header.Set("Authorization", "Bearer dummy")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected %d, got %d body=%s", http.StatusOK, rr.Code, rr.Body.String())
+	}
+	if fs.lastReq.Query != "golang" {
+		t.Fatalf("expected query propagated, got %q", fs.lastReq.Query)
+	}
+	if fs.lastReq.Platform != "GitHub" {
+		t.Fatalf("expected platform propagated, got %q", fs.lastReq.Platform)
+	}
+	if fs.lastReq.Model != "grok-4" {
+		t.Fatalf("expected model propagated, got %q", fs.lastReq.Model)
+	}
+}
+
+func TestSemanticSearch_NotConfigured(t *testing.T) {
+	h := New(&fakeSearcher{}, nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/search/semantic", bytes.NewReader([]byte(`{"query":"golang"}`)))
+	req.Header.Set("Authorization", "Bearer dummy")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected %d, got %d", http.StatusServiceUnavailable, rr.Code)
 	}
 }

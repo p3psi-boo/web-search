@@ -1,0 +1,46 @@
+# Example configuration for web-search-server
+
+[server]
+# Address to listen on
+addr = "0.0.0.0:8080"
+# Require the client to send an Authorization header (value is not validated)
+require_auth_header = true
+
+[keyword]
+# Keyword providers are executed in parallel, merged, and de-duplicated by URL.
+# Order affects result ordering when there are no duplicates.
+providers = ["metaso", "searxng"]
+# 0 means no truncation
+max_results = 0
+
+[semantic]
+# Semantic search currently supports Grok.
+providers = ["grok"]
+# 0 means no truncation
+max_results = 0
+
+[metaso]
+base_url = "https://metaso.cn"
+# Multiple keys are used with round-robin + failover
+keys = ["mk-REPLACE-1", "mk-REPLACE-2"]
+# HTTP client timeout
+timeout_seconds = 20
+
+[metaso.params]
+scope = "webpage"
+size = 10
+include_summary = false
+include_raw_content = false
+concise_snippet = false
+
+[searxng]
+base_url = "http://127.0.0.1:8888"
+timeout_seconds = 15
+
+[grok]
+base_url = "https://api.x.ai"
+api_key = "xai-REPLACE"
+model = "grok-4.1-fast"
+timeout_seconds = 30
+# Optional: override the default Grok search system prompt.
+# system_prompt = "..."

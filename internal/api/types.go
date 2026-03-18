@@ -2,7 +2,9 @@ package api
 
 // SearchRequest is sent by the CLI client to the server.
 type SearchRequest struct {
-	Query string `json:"query"`
+	Query    string `json:"query"`
+	Platform string `json:"platform,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // Result is the normalized search result returned by the server.
