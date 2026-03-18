@@ -25,6 +25,9 @@
             # Toolchain (needed when CGO is enabled)
             gcc
 
+            # Convenience (used for detached smoke tests)
+            tmux
+
             # LSP / IDE
             gopls
 
