@@ -1,0 +1,14 @@
+.gopath/
+.gocache/
+# Go build/test artifacts
+*.exe
+*.test
+*.out
+bin/
+
+# Editor / OS
+.DS_Store
+
+# Local tooling
+.pi/
+
