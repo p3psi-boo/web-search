@@ -12,8 +12,10 @@ import (
 	"web-search/internal/grok"
 	"web-search/internal/metaso"
 	"web-search/internal/multisearch"
+	"web-search/internal/ollama"
 	"web-search/internal/searxng"
 	"web-search/internal/server"
+	"web-search/internal/tavily"
 )
 
 func main() {
@@ -108,6 +110,41 @@ func mustBuildSearcherGroup(cfg *config.Config, mode string, providers []string,
 			}
 			searchers = append(searchers, c)
 			names = append(names, "searxng")
+
+		case "tavily":
+			c, err := tavily.New(
+				cfg.Tavily.MasterKey,
+				cfg.Tavily.BaseURL,
+				tavily.WithParams(tavily.Params{
+					SearchDepth:       cfg.Tavily.Params.SearchDepth,
+					MaxResults:        cfg.Tavily.Params.MaxResults,
+					Topic:             cfg.Tavily.Params.Topic,
+					TimeRange:         cfg.Tavily.Params.TimeRange,
+					IncludeAnswer:     cfg.Tavily.Params.IncludeAnswer,
+					IncludeRawContent: cfg.Tavily.Params.IncludeRawContent,
+				}),
+				tavily.WithTimeout(time.Duration(cfg.Tavily.TimeoutSeconds)*time.Second),
+			)
+			if err != nil {
+				log.Fatalf("init %s tavily client: %v", mode, err)
+			}
+			searchers = append(searchers, c)
+			names = append(names, "tavily")
+
+		case "ollama":
+			c, err := ollama.New(
+				cfg.Ollama.APIKey,
+				cfg.Ollama.BaseURL,
+				ollama.WithParams(ollama.Params{
+					MaxResults: cfg.Ollama.Params.MaxResults,
+				}),
+				ollama.WithTimeout(time.Duration(cfg.Ollama.TimeoutSeconds)*time.Second),
+			)
+			if err != nil {
+				log.Fatalf("init %s ollama client: %v", mode, err)
+			}
+			searchers = append(searchers, c)
+			names = append(names, "ollama")
 
 		case "grok":
 			c, err := grok.New(

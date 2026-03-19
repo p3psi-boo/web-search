@@ -18,7 +18,7 @@ import (
 //	require_auth_header = true
 //
 //	[keyword]
-//	providers = ["metaso", "searxng"]
+//	providers = ["metaso", "searxng", "tavily", "ollama"]
 //	max_results = 0
 //
 //	[semantic]
@@ -41,6 +41,27 @@ import (
 //	base_url = "http://127.0.0.1:8888"
 //	timeout_seconds = 15
 //
+//	[tavily]
+//	base_url = "https://api.tavily.com"
+//	master_key = "tvly-..."
+//	timeout_seconds = 20
+//
+//	[tavily.params]
+//	search_depth = "basic"
+//	max_results = 5
+//	topic = "general"
+//	time_range = ""
+//	include_answer = false
+//	include_raw_content = false
+//
+//	[ollama]
+//	base_url = "https://ollama.com"
+//	api_key = "ollama_..."
+//	timeout_seconds = 20
+//
+//	[ollama.params]
+//	max_results = 5
+//
 //	[grok]
 //	base_url = "https://api.x.ai"
 //	api_key = "xai-..."
@@ -52,6 +73,8 @@ type Config struct {
 	Semantic SearchModeConfig `toml:"semantic"`
 	Metaso   MetasoConfig     `toml:"metaso"`
 	Searx    SearxngConfig    `toml:"searxng"`
+	Tavily   TavilyConfig     `toml:"tavily"`
+	Ollama   OllamaConfig     `toml:"ollama"`
 	Grok     GrokConfig       `toml:"grok"`
 }
 
@@ -83,6 +106,33 @@ type MetasoParams struct {
 type SearxngConfig struct {
 	BaseURL        string `toml:"base_url"`
 	TimeoutSeconds int    `toml:"timeout_seconds"`
+}
+
+type TavilyConfig struct {
+	BaseURL        string       `toml:"base_url"`
+	MasterKey      string       `toml:"master_key"`
+	TimeoutSeconds int          `toml:"timeout_seconds"`
+	Params         TavilyParams `toml:"params"`
+}
+
+type TavilyParams struct {
+	SearchDepth       string `toml:"search_depth"`
+	MaxResults        int    `toml:"max_results"`
+	Topic             string `toml:"topic"`
+	TimeRange         string `toml:"time_range"`
+	IncludeAnswer     bool   `toml:"include_answer"`
+	IncludeRawContent bool   `toml:"include_raw_content"`
+}
+
+type OllamaConfig struct {
+	BaseURL        string       `toml:"base_url"`
+	APIKey         string       `toml:"api_key"`
+	TimeoutSeconds int          `toml:"timeout_seconds"`
+	Params         OllamaParams `toml:"params"`
+}
+
+type OllamaParams struct {
+	MaxResults int `toml:"max_results"`
 }
 
 type GrokConfig struct {
@@ -142,6 +192,44 @@ func applyDefaults(c *Config) {
 		c.Searx.TimeoutSeconds = 15
 	}
 
+	if strings.TrimSpace(c.Tavily.BaseURL) == "" {
+		c.Tavily.BaseURL = strings.TrimSpace(os.Getenv("TAVILY_API_URL"))
+	}
+	if strings.TrimSpace(c.Tavily.BaseURL) == "" {
+		c.Tavily.BaseURL = "https://api.tavily.com"
+	}
+	if strings.TrimSpace(c.Tavily.MasterKey) == "" {
+		c.Tavily.MasterKey = strings.TrimSpace(os.Getenv("TAVILY_MASTER_KEY"))
+	}
+	if strings.TrimSpace(c.Tavily.Params.SearchDepth) == "" {
+		c.Tavily.Params.SearchDepth = "basic"
+	}
+	if c.Tavily.Params.MaxResults == 0 {
+		c.Tavily.Params.MaxResults = 5
+	}
+	if strings.TrimSpace(c.Tavily.Params.Topic) == "" {
+		c.Tavily.Params.Topic = "general"
+	}
+	if c.Tavily.TimeoutSeconds == 0 {
+		c.Tavily.TimeoutSeconds = 20
+	}
+
+	if strings.TrimSpace(c.Ollama.BaseURL) == "" {
+		c.Ollama.BaseURL = strings.TrimSpace(os.Getenv("OLLAMA_API_URL"))
+	}
+	if strings.TrimSpace(c.Ollama.BaseURL) == "" {
+		c.Ollama.BaseURL = "https://ollama.com"
+	}
+	if strings.TrimSpace(c.Ollama.APIKey) == "" {
+		c.Ollama.APIKey = strings.TrimSpace(os.Getenv("OLLAMA_API_KEY"))
+	}
+	if c.Ollama.Params.MaxResults == 0 {
+		c.Ollama.Params.MaxResults = 5
+	}
+	if c.Ollama.TimeoutSeconds == 0 {
+		c.Ollama.TimeoutSeconds = 20
+	}
+
 	if strings.TrimSpace(c.Grok.BaseURL) == "" {
 		c.Grok.BaseURL = strings.TrimSpace(os.Getenv("GROK_API_URL"))
 	}
@@ -162,12 +250,18 @@ func applyDefaults(c *Config) {
 	}
 
 	if len(c.Keyword.Providers) == 0 {
-		providers := make([]string, 0, 2)
+		providers := make([]string, 0, 3)
 		if len(c.Metaso.Keys) > 0 {
 			providers = append(providers, "metaso")
 		}
 		if strings.TrimSpace(c.Searx.BaseURL) != "" {
 			providers = append(providers, "searxng")
+		}
+		if strings.TrimSpace(c.Tavily.MasterKey) != "" {
+			providers = append(providers, "tavily")
+		}
+		if strings.TrimSpace(c.Ollama.APIKey) != "" {
+			providers = append(providers, "ollama")
 		}
 		c.Keyword.Providers = providers
 	}
@@ -227,8 +321,22 @@ func validateProviders(mode string, providers []string, c *Config) error {
 				if strings.TrimSpace(c.Searx.BaseURL) == "" {
 					return fmt.Errorf("searxng.base_url is required when using keyword provider searxng")
 				}
+			case "tavily":
+				if strings.TrimSpace(c.Tavily.MasterKey) == "" {
+					return fmt.Errorf("tavily.master_key is required when using keyword provider tavily")
+				}
+				if strings.TrimSpace(c.Tavily.BaseURL) == "" {
+					return fmt.Errorf("tavily.base_url is required when using keyword provider tavily")
+				}
+			case "ollama":
+				if strings.TrimSpace(c.Ollama.APIKey) == "" {
+					return fmt.Errorf("ollama.api_key is required when using keyword provider ollama")
+				}
+				if strings.TrimSpace(c.Ollama.BaseURL) == "" {
+					return fmt.Errorf("ollama.base_url is required when using keyword provider ollama")
+				}
 			default:
-				return fmt.Errorf("unknown keyword provider %q (supported: metaso,searxng)", p)
+				return fmt.Errorf("unknown keyword provider %q (supported: metaso,searxng,tavily,ollama)", p)
 			}
 		case "semantic":
 			switch p {

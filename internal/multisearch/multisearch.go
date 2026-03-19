@@ -20,8 +20,10 @@ type Searcher interface {
 //
 // Behavior:
 //   - All searchers are executed in parallel.
-//   - If at least one searcher succeeds, partial results are returned (errors from
-//     failing searchers are ignored, but can be observed via OnError).
+//   - Mode "full" (default) waits for all searchers, returns partial results if
+//     at least one succeeds, and ignores failures via OnError.
+//   - Mode "fast" returns as soon as the first searcher succeeds and cancels the
+//     shared context for slower providers.
 //   - If all searchers fail, an error is returned.
 //   - Results are deduplicated by normalized URL, keeping the first occurrence.
 //   - If MaxResults > 0, results are truncated.
@@ -53,6 +55,14 @@ func New(searchers []Searcher, opts ...Option) (*Multi, error) {
 }
 
 func (m *Multi) Search(ctx context.Context, req api.SearchRequest) ([]api.Result, error) {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "fast" {
+		return m.searchFast(ctx, req)
+	}
+	return m.searchFull(ctx, req)
+}
+
+func (m *Multi) searchFull(ctx context.Context, req api.SearchRequest) ([]api.Result, error) {
 	type res struct {
 		idx     int
 		results []api.Result
@@ -73,7 +83,6 @@ func (m *Multi) Search(ctx context.Context, req api.SearchRequest) ([]api.Result
 	wg.Wait()
 	close(ch)
 
-	// Preserve provider order deterministically.
 	parts := make([]res, 0, len(m.searchers))
 	for v := range ch {
 		parts = append(parts, v)
@@ -96,12 +105,52 @@ func (m *Multi) Search(ctx context.Context, req api.SearchRequest) ([]api.Result
 	if errCount == len(m.searchers) {
 		return nil, fmt.Errorf("all upstream searchers failed")
 	}
+	return m.finalize(all), nil
+}
 
+func (m *Multi) searchFast(ctx context.Context, req api.SearchRequest) ([]api.Result, error) {
+	type res struct {
+		results []api.Result
+		err     error
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	ch := make(chan res, len(m.searchers))
+	for _, s := range m.searchers {
+		go func(s Searcher) {
+			r, err := s.Search(ctx, req)
+			ch <- res{results: r, err: err}
+		}(s)
+	}
+
+	errCount := 0
+	for i := 0; i < len(m.searchers); i++ {
+		v := <-ch
+		if v.err != nil {
+			errCount++
+			if m.onError != nil {
+				m.onError(v.err)
+			}
+			continue
+		}
+		cancel()
+		return m.finalize(v.results), nil
+	}
+
+	if errCount == len(m.searchers) {
+		return nil, fmt.Errorf("all upstream searchers failed")
+	}
+	return nil, fmt.Errorf("all upstream searchers failed")
+}
+
+func (m *Multi) finalize(all []api.Result) []api.Result {
 	deduped := dedupeByURL(all)
 	if m.maxResults > 0 && len(deduped) > m.maxResults {
 		deduped = deduped[:m.maxResults]
 	}
-	return deduped, nil
+	return deduped
 }
 
 func dedupeByURL(in []api.Result) []api.Result {
@@ -139,14 +188,12 @@ func normalizeURL(raw string) string {
 
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		// Best-effort fallback.
 		return strings.TrimRight(raw, "/")
 	}
 
 	u.Fragment = ""
 	u.Host = strings.ToLower(u.Host)
 
-	// Drop common tracking parameters.
 	q := u.Query()
 	for k := range q {
 		lk := strings.ToLower(k)
@@ -154,7 +201,6 @@ func normalizeURL(raw string) string {
 			q.Del(k)
 		}
 	}
-	// Keep query stable by sorting keys.
 	if len(q) > 0 {
 		keys := make([]string, 0, len(q))
 		for k := range q {

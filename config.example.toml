@@ -9,8 +9,8 @@ require_auth_header = true
 [keyword]
 # Keyword providers are executed in parallel, merged, and de-duplicated by URL.
 # Order affects result ordering when there are no duplicates.
-providers = ["metaso", "searxng"]
-# 0 means no truncation
+providers = ["metaso", "searxng", "tavily", "ollama"]
+# 0 means no truncation after provider merge
 max_results = 0
 
 [semantic]
@@ -36,6 +36,27 @@ concise_snippet = false
 [searxng]
 base_url = "http://127.0.0.1:8888"
 timeout_seconds = 15
+
+[tavily]
+base_url = "https://api.tavily.com"
+master_key = "tvly-REPLACE"
+timeout_seconds = 20
+
+[tavily.params]
+search_depth = "basic"
+max_results = 5
+topic = "general"
+time_range = ""
+include_answer = false
+include_raw_content = false
+
+[ollama]
+base_url = "https://ollama.com"
+api_key = "ollama-REPLACE"
+timeout_seconds = 20
+
+[ollama.params]
+max_results = 5
 
 [grok]
 base_url = "https://api.x.ai"

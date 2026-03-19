@@ -40,6 +40,62 @@ keys = ["k1", "k2"]
 	}
 }
 
+func TestLoad_TavilyEnvFallbackForKeyword(t *testing.T) {
+	t.Setenv("TAVILY_MASTER_KEY", "tvly-test")
+	t.Setenv("TAVILY_API_URL", "https://tavily.example")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(`
+[keyword]
+providers = ["tavily"]
+`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Tavily.MasterKey != "tvly-test" {
+		t.Fatalf("unexpected tavily master key: %q", c.Tavily.MasterKey)
+	}
+	if c.Tavily.BaseURL != "https://tavily.example" {
+		t.Fatalf("unexpected tavily base url: %q", c.Tavily.BaseURL)
+	}
+	if c.Tavily.Params.SearchDepth != "basic" || c.Tavily.Params.MaxResults != 5 || c.Tavily.Params.Topic != "general" {
+		t.Fatalf("expected tavily defaults to be applied")
+	}
+}
+
+func TestLoad_OllamaEnvFallbackForKeyword(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEY", "ollama-test")
+	t.Setenv("OLLAMA_API_URL", "https://ollama.example")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(`
+[keyword]
+providers = ["ollama"]
+`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Ollama.APIKey != "ollama-test" {
+		t.Fatalf("unexpected ollama api key: %q", c.Ollama.APIKey)
+	}
+	if c.Ollama.BaseURL != "https://ollama.example" {
+		t.Fatalf("unexpected ollama base url: %q", c.Ollama.BaseURL)
+	}
+	if c.Ollama.Params.MaxResults != 5 {
+		t.Fatalf("expected ollama default max_results=5, got %d", c.Ollama.Params.MaxResults)
+	}
+}
+
 func TestLoad_GrokEnvFallbackForSemantic(t *testing.T) {
 	t.Setenv("GROK_API_KEY", "xai-test")
 	t.Setenv("GROK_API_URL", "https://grok.example")
@@ -71,6 +127,8 @@ providers = ["grok"]
 
 func TestLoad_InfersKeywordAndSemanticProviders(t *testing.T) {
 	t.Setenv("GROK_API_KEY", "xai-test")
+	t.Setenv("TAVILY_MASTER_KEY", "tvly-test")
+	t.Setenv("OLLAMA_API_KEY", "ollama-test")
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -88,8 +146,8 @@ base_url = "http://127.0.0.1:8888"
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(c.Keyword.Providers) != 2 {
-		t.Fatalf("expected 2 keyword providers, got %d", len(c.Keyword.Providers))
+	if len(c.Keyword.Providers) != 4 {
+		t.Fatalf("expected 4 keyword providers, got %d", len(c.Keyword.Providers))
 	}
 	if len(c.Semantic.Providers) != 1 || c.Semantic.Providers[0] != "grok" {
 		t.Fatalf("expected semantic provider grok, got %#v", c.Semantic.Providers)

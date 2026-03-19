@@ -85,11 +85,27 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, mode strin
 		writeJSONError(w, http.StatusBadRequest, "query is required")
 		return
 	}
+	if req.Mode != "" {
+		req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+		if req.Mode != "fast" && req.Mode != "full" {
+			writeJSONError(w, http.StatusBadRequest, "mode must be fast or full")
+			return
+		}
+	}
 	if req.Platform != "" {
 		req.Platform = strings.TrimSpace(req.Platform)
 	}
 	if req.Model != "" {
 		req.Model = strings.TrimSpace(req.Model)
+	}
+	if req.Depth != "" {
+		req.Depth = strings.TrimSpace(req.Depth)
+	}
+	if req.Topic != "" {
+		req.Topic = strings.TrimSpace(req.Topic)
+	}
+	if req.TimeRange != "" {
+		req.TimeRange = strings.TrimSpace(req.TimeRange)
 	}
 
 	results, err := searcher.Search(r.Context(), req)

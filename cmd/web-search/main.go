@@ -22,18 +22,37 @@ func main() {
 	fs.SetOutput(os.Stderr)
 
 	var (
-		queryFlag    string
-		platformFlag string
-		modelFlag    string
+		queryFlag         string
+		platformFlag      string
+		modelFlag         string
+		depthFlag         string
+		maxResultsFlag    int
+		topicFlag         string
+		timeRangeFlag     string
+		includeAnswerFlag bool
+		includeRawFlag    bool
+		fastFlag          bool
+		fullFlag          bool
 	)
 	fs.StringVar(&queryFlag, "query", "", "search query")
 	fs.StringVar(&platformFlag, "platform", "", "optional platform hint for semantic search")
 	fs.StringVar(&modelFlag, "model", "", "optional model override for semantic search")
+	fs.StringVar(&depthFlag, "depth", "", "keyword search depth, used by providers like tavily")
+	fs.IntVar(&maxResultsFlag, "max-results", 0, "keyword search max results, used by providers like tavily and ollama")
+	fs.StringVar(&topicFlag, "topic", "", "keyword search topic, used by providers like tavily")
+	fs.StringVar(&timeRangeFlag, "time-range", "", "keyword search time range, used by providers like tavily")
+	fs.BoolVar(&includeAnswerFlag, "include-answer", false, "keyword search: include provider answer when supported")
+	fs.BoolVar(&includeRawFlag, "include-raw", false, "keyword search: include raw content when supported")
+	fs.BoolVar(&fastFlag, "fast", false, "return as soon as the first engine succeeds")
+	fs.BoolVar(&fullFlag, "full", false, "wait for all engines and merge their results")
 	fs.Usage = func() {
 		printUsage(os.Stderr)
 	}
 	if err := fs.Parse(args); err != nil {
 		fatalf("parse flags: %v", err)
+	}
+	if fastFlag && fullFlag {
+		fatalf("--fast and --full are mutually exclusive")
 	}
 
 	query := strings.TrimSpace(queryFlag)
@@ -62,9 +81,16 @@ func main() {
 	endpoint := base.ResolveReference(&url.URL{Path: "/search/" + mode})
 
 	body, err := json.Marshal(api.SearchRequest{
-		Query:    query,
-		Platform: strings.TrimSpace(platformFlag),
-		Model:    strings.TrimSpace(modelFlag),
+		Query:         query,
+		Mode:          resolveMode(fastFlag, fullFlag),
+		Platform:      strings.TrimSpace(platformFlag),
+		Model:         strings.TrimSpace(modelFlag),
+		Depth:         strings.TrimSpace(depthFlag),
+		MaxResults:    maxResultsFlag,
+		Topic:         strings.TrimSpace(topicFlag),
+		TimeRange:     strings.TrimSpace(timeRangeFlag),
+		IncludeAnswer: includeAnswerFlag,
+		IncludeRaw:    includeRawFlag,
 	})
 	if err != nil {
 		fatalf("encode request: %v", err)
@@ -128,12 +154,24 @@ func parseMode(args []string) (string, []string) {
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  web-search keyword [--query QUERY] [query]")
-	fmt.Fprintln(w, "  web-search semantic [--query QUERY] [--platform PLATFORM] [--model MODEL] [query]")
+	fmt.Fprintln(w, "  web-search keyword [--fast|--full] [--query QUERY] [--depth basic|advanced] [--max-results N] [--topic general|news|finance] [--time-range day|week|month|year] [--include-answer] [--include-raw] [query]")
+	fmt.Fprintln(w, "  web-search semantic [--fast|--full] [--query QUERY] [--platform PLATFORM] [--model MODEL] [query]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "notes:")
 	fmt.Fprintln(w, "  - bare 'web-search QUERY' defaults to keyword search")
+	fmt.Fprintln(w, "  - search mode defaults to full; use --fast to return on first successful engine")
 	fmt.Fprintln(w, "  - semantic search currently uses grok")
+	fmt.Fprintln(w, "  - keyword search supports provider-specific options such as tavily depth/topic filters and ollama max-results")
+}
+
+func resolveMode(fast, full bool) string {
+	if fast {
+		return "fast"
+	}
+	if full {
+		return "full"
+	}
+	return ""
 }
 
 func fatalf(format string, args ...any) {
