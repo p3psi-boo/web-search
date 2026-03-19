@@ -12,12 +12,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/toon-format/toon-go"
+
 	"web-search/internal/api"
 )
 
 func main() {
-	mode, args := parseMode(os.Args[1:])
+	command, args := parseCommand(os.Args[1:])
 
+	switch command {
+	case "read":
+		runRead(args)
+	default:
+		runSearch(command, args)
+	}
+}
+
+func runSearch(mode string, args []string) {
 	fs := flag.NewFlagSet("web-search", flag.ExitOnError)
 	fs.SetOutput(os.Stderr)
 
@@ -33,6 +44,7 @@ func main() {
 		includeRawFlag    bool
 		fastFlag          bool
 		fullFlag          bool
+		jsonFlag          bool
 	)
 	fs.StringVar(&queryFlag, "query", "", "search query")
 	fs.StringVar(&platformFlag, "platform", "", "optional platform hint for semantic search")
@@ -45,6 +57,7 @@ func main() {
 	fs.BoolVar(&includeRawFlag, "include-raw", false, "keyword search: include raw content when supported")
 	fs.BoolVar(&fastFlag, "fast", false, "return as soon as the first engine succeeds")
 	fs.BoolVar(&fullFlag, "full", false, "wait for all engines and merge their results")
+	fs.BoolVar(&jsonFlag, "json", false, "keyword search: send and receive JSON instead of the default TOON format")
 	fs.Usage = func() {
 		printUsage(os.Stderr)
 	}
@@ -64,23 +77,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	token := strings.TrimSpace(os.Getenv("USER_TOKEN"))
-	if token == "" {
-		fatalf("USER_TOKEN is required")
-	}
-
-	serverURL := strings.TrimSpace(os.Getenv("WEB_SEARCH_SERVER_URL"))
-	if serverURL == "" {
-		serverURL = "http://127.0.0.1:8080"
-	}
-
-	base, err := url.Parse(serverURL)
-	if err != nil {
-		fatalf("invalid WEB_SEARCH_SERVER_URL: %v", err)
-	}
+	base := mustServerBaseURL()
 	endpoint := base.ResolveReference(&url.URL{Path: "/search/" + mode})
+	useTOON := shouldUseTOON(mode, jsonFlag)
 
-	body, err := json.Marshal(api.SearchRequest{
+	searchReq := api.SearchRequest{
 		Query:         query,
 		Mode:          resolveMode(fastFlag, fullFlag),
 		Platform:      strings.TrimSpace(platformFlag),
@@ -91,7 +92,9 @@ func main() {
 		TimeRange:     strings.TrimSpace(timeRangeFlag),
 		IncludeAnswer: includeAnswerFlag,
 		IncludeRaw:    includeRawFlag,
-	})
+	}
+
+	body, contentType, err := encodeRequest(searchReq, useTOON)
 	if err != nil {
 		fatalf("encode request: %v", err)
 	}
@@ -101,8 +104,11 @@ func main() {
 	if err != nil {
 		fatalf("create request: %v", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Authorization", "Bearer "+mustUserToken())
+	if useTOON {
+		req.Header.Set("Accept", api.ContentTypeTOON)
+	}
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -113,6 +119,11 @@ func main() {
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		fatalf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+
+	if useTOON {
+		printRawResponse(resp.Body)
+		return
 	}
 
 	var sr api.SearchResponse
@@ -140,12 +151,62 @@ func main() {
 	}
 }
 
-func parseMode(args []string) (string, []string) {
+func runRead(args []string) {
+	fs := flag.NewFlagSet("web-search read", flag.ExitOnError)
+	fs.SetOutput(os.Stderr)
+
+	var targetURLFlag string
+	fs.StringVar(&targetURLFlag, "url", "", "URL to fetch as markdown/plain text")
+	fs.Usage = func() {
+		printUsage(os.Stderr)
+	}
+	if err := fs.Parse(args); err != nil {
+		fatalf("parse flags: %v", err)
+	}
+
+	targetURL := strings.TrimSpace(targetURLFlag)
+	if targetURL == "" {
+		targetURL = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
+	if targetURL == "" {
+		printUsage(os.Stderr)
+		os.Exit(1)
+	}
+
+	base := mustServerBaseURL()
+	endpoint := base.ResolveReference(&url.URL{Path: "/read"})
+	q := endpoint.Query()
+	q.Set("url", targetURL)
+	endpoint.RawQuery = q.Encode()
+
+	hc := &http.Client{Timeout: 60 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		fatalf("create request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+mustUserToken())
+	req.Header.Set("Accept", "text/plain, text/markdown; q=0.9, */*; q=0.1")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		fatalf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+
+	printRawResponse(resp.Body)
+}
+
+func parseCommand(args []string) (string, []string) {
 	if len(args) == 0 {
 		return "keyword", args
 	}
 	switch strings.ToLower(strings.TrimSpace(args[0])) {
-	case "keyword", "semantic":
+	case "keyword", "semantic", "read":
 		return strings.ToLower(strings.TrimSpace(args[0])), args[1:]
 	default:
 		return "keyword", args
@@ -154,13 +215,16 @@ func parseMode(args []string) (string, []string) {
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  web-search keyword [--fast|--full] [--query QUERY] [--depth basic|advanced] [--max-results N] [--topic general|news|finance] [--time-range day|week|month|year] [--include-answer] [--include-raw] [query]")
+	fmt.Fprintln(w, "  web-search keyword [--fast|--full] [--json] [--query QUERY] [--depth basic|advanced] [--max-results N] [--topic general|news|finance] [--time-range day|week|month|year] [--include-answer] [--include-raw] [query]")
 	fmt.Fprintln(w, "  web-search semantic [--fast|--full] [--query QUERY] [--platform PLATFORM] [--model MODEL] [query]")
+	fmt.Fprintln(w, "  web-search read <url>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "notes:")
 	fmt.Fprintln(w, "  - bare 'web-search QUERY' defaults to keyword search")
 	fmt.Fprintln(w, "  - search mode defaults to full; use --fast to return on first successful engine")
 	fmt.Fprintln(w, "  - semantic search currently uses grok")
+	fmt.Fprintln(w, "  - keyword search uses TOON by default; pass --json to force JSON")
+	fmt.Fprintln(w, "  - read fetches markdown/plain text for a URL via the server")
 	fmt.Fprintln(w, "  - keyword search supports provider-specific options such as tavily depth/topic filters and ollama max-results")
 }
 
@@ -172,6 +236,53 @@ func resolveMode(fast, full bool) string {
 		return "full"
 	}
 	return ""
+}
+
+func shouldUseTOON(mode string, jsonFlag bool) bool {
+	return mode == "keyword" && !jsonFlag
+}
+
+func encodeRequest(req api.SearchRequest, useTOON bool) ([]byte, string, error) {
+	if useTOON {
+		b, err := toon.Marshal(req)
+		return b, api.ContentTypeTOON, err
+	}
+	b, err := json.Marshal(req)
+	return b, "application/json", err
+}
+
+func printRawResponse(r io.Reader) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		fatalf("read response: %v", err)
+	}
+	if len(b) == 0 {
+		return
+	}
+	_, _ = os.Stdout.Write(b)
+	if b[len(b)-1] != '\n' {
+		fmt.Println()
+	}
+}
+
+func mustUserToken() string {
+	token := strings.TrimSpace(os.Getenv("USER_TOKEN"))
+	if token == "" {
+		fatalf("USER_TOKEN is required")
+	}
+	return token
+}
+
+func mustServerBaseURL() *url.URL {
+	serverURL := strings.TrimSpace(os.Getenv("WEB_SEARCH_SERVER_URL"))
+	if serverURL == "" {
+		serverURL = "http://127.0.0.1:8080"
+	}
+	base, err := url.Parse(serverURL)
+	if err != nil {
+		fatalf("invalid WEB_SEARCH_SERVER_URL: %v", err)
+	}
+	return base
 }
 
 func fatalf(format string, args ...any) {

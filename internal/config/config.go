@@ -16,6 +16,7 @@ import (
 //	[server]
 //	addr = "0.0.0.0:8080"
 //	require_auth_header = true
+//	auth_tokens = ["change-me"]
 //
 //	[keyword]
 //	providers = ["metaso", "searxng", "tavily", "ollama"]
@@ -56,7 +57,9 @@ import (
 //
 //	[ollama]
 //	base_url = "https://ollama.com"
+//	# Either api_key or keys may be used. keys enables round-robin + failover.
 //	api_key = "ollama_..."
+//	keys = ["ollama_...", "ollama_..."]
 //	timeout_seconds = 20
 //
 //	[ollama.params]
@@ -79,8 +82,9 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Addr              string `toml:"addr"`
-	RequireAuthHeader *bool  `toml:"require_auth_header"`
+	Addr              string   `toml:"addr"`
+	RequireAuthHeader *bool    `toml:"require_auth_header"`
+	AuthTokens        []string `toml:"auth_tokens"`
 }
 
 type SearchModeConfig struct {
@@ -127,6 +131,7 @@ type TavilyParams struct {
 type OllamaConfig struct {
 	BaseURL        string       `toml:"base_url"`
 	APIKey         string       `toml:"api_key"`
+	Keys           []string     `toml:"keys"`
 	TimeoutSeconds int          `toml:"timeout_seconds"`
 	Params         OllamaParams `toml:"params"`
 }
@@ -174,6 +179,7 @@ func applyDefaults(c *Config) {
 		v := true
 		c.Server.RequireAuthHeader = &v
 	}
+	c.Server.AuthTokens = mergeUniqueStrings(c.Server.AuthTokens...)
 
 	if strings.TrimSpace(c.Metaso.BaseURL) == "" {
 		c.Metaso.BaseURL = "https://metaso.cn"
@@ -220,8 +226,15 @@ func applyDefaults(c *Config) {
 	if strings.TrimSpace(c.Ollama.BaseURL) == "" {
 		c.Ollama.BaseURL = "https://ollama.com"
 	}
+	if len(c.Ollama.Keys) == 0 {
+		c.Ollama.Keys = splitAndCleanList(os.Getenv("OLLAMA_API_KEYS"))
+	}
 	if strings.TrimSpace(c.Ollama.APIKey) == "" {
 		c.Ollama.APIKey = strings.TrimSpace(os.Getenv("OLLAMA_API_KEY"))
+	}
+	c.Ollama.Keys = mergeUniqueStrings(append(append([]string(nil), c.Ollama.Keys...), c.Ollama.APIKey)...)
+	if len(c.Ollama.Keys) > 0 {
+		c.Ollama.APIKey = c.Ollama.Keys[0]
 	}
 	if c.Ollama.Params.MaxResults == 0 {
 		c.Ollama.Params.MaxResults = 5
@@ -260,7 +273,7 @@ func applyDefaults(c *Config) {
 		if strings.TrimSpace(c.Tavily.MasterKey) != "" {
 			providers = append(providers, "tavily")
 		}
-		if strings.TrimSpace(c.Ollama.APIKey) != "" {
+		if len(c.Ollama.Keys) > 0 {
 			providers = append(providers, "ollama")
 		}
 		c.Keyword.Providers = providers
@@ -298,6 +311,36 @@ func validate(c *Config) error {
 	return nil
 }
 
+func splitAndCleanList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case ',', '\n', '\r', '\t', ' ':
+			return true
+		default:
+			return false
+		}
+	})
+	return mergeUniqueStrings(parts...)
+}
+
+func mergeUniqueStrings(values ...string) []string {
+	merged := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		merged = append(merged, v)
+	}
+	return merged
+}
+
 func validateProviders(mode string, providers []string, c *Config) error {
 	seen := map[string]bool{}
 	for _, p := range providers {
@@ -329,8 +372,8 @@ func validateProviders(mode string, providers []string, c *Config) error {
 					return fmt.Errorf("tavily.base_url is required when using keyword provider tavily")
 				}
 			case "ollama":
-				if strings.TrimSpace(c.Ollama.APIKey) == "" {
-					return fmt.Errorf("ollama.api_key is required when using keyword provider ollama")
+				if len(c.Ollama.Keys) == 0 {
+					return fmt.Errorf("ollama.api_key or ollama.keys is required when using keyword provider ollama")
 				}
 				if strings.TrimSpace(c.Ollama.BaseURL) == "" {
 					return fmt.Errorf("ollama.base_url is required when using keyword provider ollama")

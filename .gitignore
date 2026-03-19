@@ -12,4 +12,7 @@ bin/
 # Local tooling
 .pi/
 .ralph/
+.direnv/
+.envrc
+config.toml
 

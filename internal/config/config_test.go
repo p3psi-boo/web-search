@@ -40,6 +40,31 @@ keys = ["k1", "k2"]
 	}
 }
 
+func TestLoad_TrimsAndDeduplicatesAuthTokens(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(`
+[keyword]
+providers = ["metaso"]
+
+[server]
+auth_tokens = [" token-1 ", "token-2", "token-1", ""]
+
+[metaso]
+keys = ["k1"]
+`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.Server.AuthTokens) != 2 || c.Server.AuthTokens[0] != "token-1" || c.Server.AuthTokens[1] != "token-2" {
+		t.Fatalf("unexpected auth tokens: %#v", c.Server.AuthTokens)
+	}
+}
+
 func TestLoad_TavilyEnvFallbackForKeyword(t *testing.T) {
 	t.Setenv("TAVILY_MASTER_KEY", "tvly-test")
 	t.Setenv("TAVILY_API_URL", "https://tavily.example")
@@ -88,11 +113,38 @@ providers = ["ollama"]
 	if c.Ollama.APIKey != "ollama-test" {
 		t.Fatalf("unexpected ollama api key: %q", c.Ollama.APIKey)
 	}
+	if len(c.Ollama.Keys) != 1 || c.Ollama.Keys[0] != "ollama-test" {
+		t.Fatalf("unexpected ollama keys: %#v", c.Ollama.Keys)
+	}
 	if c.Ollama.BaseURL != "https://ollama.example" {
 		t.Fatalf("unexpected ollama base url: %q", c.Ollama.BaseURL)
 	}
 	if c.Ollama.Params.MaxResults != 5 {
 		t.Fatalf("expected ollama default max_results=5, got %d", c.Ollama.Params.MaxResults)
+	}
+}
+
+func TestLoad_OllamaEnvFallbackForMultipleKeys(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEYS", "k1, k2\nk1")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(`
+[keyword]
+providers = ["ollama"]
+`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.Ollama.Keys) != 2 || c.Ollama.Keys[0] != "k1" || c.Ollama.Keys[1] != "k2" {
+		t.Fatalf("unexpected ollama keys: %#v", c.Ollama.Keys)
+	}
+	if c.Ollama.APIKey != "k1" {
+		t.Fatalf("unexpected canonical ollama api key: %q", c.Ollama.APIKey)
 	}
 }
 

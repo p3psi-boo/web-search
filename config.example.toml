@@ -3,8 +3,10 @@
 [server]
 # Address to listen on
 addr = "0.0.0.0:8080"
-# Require the client to send an Authorization header (value is not validated)
+# Require the client to send an Authorization header
 require_auth_header = true
+# Allowed bearer tokens; change these before deployment
+auth_tokens = ["change-me"]
 
 [keyword]
 # Keyword providers are executed in parallel, merged, and de-duplicated by URL.
@@ -52,7 +54,10 @@ include_raw_content = false
 
 [ollama]
 base_url = "https://ollama.com"
+# api_key is supported for single-key setups
 api_key = "ollama-REPLACE"
+# Multiple keys are used with round-robin + failover for both /search/keyword and /read via Ollama web_fetch
+keys = ["ollama-REPLACE-1", "ollama-REPLACE-2"]
 timeout_seconds = 20
 
 [ollama.params]

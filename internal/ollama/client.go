@@ -19,7 +19,7 @@ const (
 	defaultTimeout = 20 * time.Second
 )
 
-// Client calls Ollama's hosted web search API and normalizes results.
+// Client calls Ollama's hosted web search/web fetch APIs and normalizes results.
 type Client struct {
 	baseURL    *url.URL
 	apiKey     string
@@ -112,13 +112,10 @@ func (c *Client) Search(ctx context.Context, req api.SearchRequest) ([]api.Resul
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	httpReq, err := c.newJSONRequest(ctx, http.MethodPost, endpoint.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
-	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -153,6 +150,112 @@ func (c *Client) Search(ctx context.Context, req api.SearchRequest) ([]api.Resul
 	return results, nil
 }
 
+func (c *Client) Read(ctx context.Context, targetURL string) ([]byte, error) {
+	targetURL, err := normalizeTargetURL(targetURL)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := c.baseURL.ResolveReference(&url.URL{Path: "/api/web_fetch"})
+	body, err := json.Marshal(ollamaFetchRequest{URL: targetURL})
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+
+	httpReq, err := c.newJSONRequest(ctx, http.MethodPost, endpoint.String(), body)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("ollama returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+
+	var fr ollamaFetchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&fr); err != nil {
+		return nil, fmt.Errorf("decode ollama JSON: %w", err)
+	}
+
+	return renderFetchResponse(fr), nil
+}
+
+func (c *Client) newJSONRequest(ctx context.Context, method, endpoint string, body []byte) (*http.Request, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	return httpReq, nil
+}
+
+func renderFetchResponse(fr ollamaFetchResponse) []byte {
+	var b strings.Builder
+
+	title := strings.TrimSpace(fr.Title)
+	if title != "" {
+		b.WriteString("# ")
+		b.WriteString(title)
+		b.WriteString("\n\n")
+	}
+
+	content := strings.TrimSpace(fr.Content)
+	if content != "" {
+		b.WriteString(content)
+	}
+
+	links := dedupeNonEmpty(fr.Links)
+	if len(links) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("Links:\n")
+		for _, link := range links {
+			b.WriteString("- ")
+			b.WriteString(link)
+			b.WriteString("\n")
+		}
+	}
+
+	return []byte(strings.TrimSpace(b.String()))
+}
+
+func dedupeNonEmpty(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func normalizeTargetURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("url is required")
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return "", fmt.Errorf("url must use http or https")
+	}
+	return raw, nil
+}
+
 func firstPositive(values ...int) int {
 	for _, v := range values {
 		if v > 0 {
@@ -175,4 +278,14 @@ type ollamaResult struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
 	Content string `json:"content"`
+}
+
+type ollamaFetchRequest struct {
+	URL string `json:"url"`
+}
+
+type ollamaFetchResponse struct {
+	Title   string   `json:"title"`
+	Content string   `json:"content"`
+	Links   []string `json:"links"`
 }

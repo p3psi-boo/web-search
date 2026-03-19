@@ -13,6 +13,7 @@ import (
 	"web-search/internal/metaso"
 	"web-search/internal/multisearch"
 	"web-search/internal/ollama"
+	"web-search/internal/reader"
 	"web-search/internal/searxng"
 	"web-search/internal/server"
 	"web-search/internal/tavily"
@@ -29,11 +30,14 @@ func main() {
 
 	keywordSearcher, keywordProviders := mustBuildKeywordSearcher(cfg)
 	semanticSearcher, semanticProviders := mustBuildSemanticSearcher(cfg)
+	readReader := mustBuildReader(cfg)
 
 	h := server.New(
 		keywordSearcher,
 		semanticSearcher,
+		readReader,
 		server.WithAuthRequired(boolValue(cfg.Server.RequireAuthHeader, true)),
+		server.WithAllowedTokens(cfg.Server.AuthTokens),
 	)
 	log.Printf(
 		"web-search-server listening on %s (keyword=%s semantic=%s)",
@@ -59,6 +63,39 @@ func mustBuildKeywordSearcher(cfg *config.Config) (server.Searcher, string) {
 
 func mustBuildSemanticSearcher(cfg *config.Config) (server.Searcher, string) {
 	return mustBuildSearcherGroup(cfg, "semantic", cfg.Semantic.Providers, cfg.Semantic.MaxResults)
+}
+
+func mustBuildReader(cfg *config.Config) server.Reader {
+	fetchers := make([]reader.Fetcher, 0, 4)
+
+	if len(cfg.Ollama.Keys) > 0 {
+		opts := []ollama.Option{
+			ollama.WithTimeout(time.Duration(cfg.Ollama.TimeoutSeconds) * time.Second),
+		}
+		if len(cfg.Ollama.Keys) > 1 {
+			pool, err := ollama.NewPool(cfg.Ollama.Keys, cfg.Ollama.BaseURL, opts...)
+			if err != nil {
+				log.Fatalf("init ollama read pool: %v", err)
+			}
+			fetchers = append(fetchers, pool)
+		} else {
+			client, err := ollama.New(cfg.Ollama.Keys[0], cfg.Ollama.BaseURL, opts...)
+			if err != nil {
+				log.Fatalf("init ollama read client: %v", err)
+			}
+			fetchers = append(fetchers, client)
+		}
+	}
+
+	for _, baseURL := range []string{
+		"https://r.jina.ai/",
+		"https://markdown.new/",
+		"https://defuddle.md/",
+	} {
+		fetchers = append(fetchers, reader.New(reader.WithBaseURLs(baseURL)))
+	}
+
+	return reader.NewMulti(fetchers...)
 }
 
 func mustBuildSearcherGroup(cfg *config.Config, mode string, providers []string, maxResults int) (server.Searcher, string) {
@@ -132,18 +169,25 @@ func mustBuildSearcherGroup(cfg *config.Config, mode string, providers []string,
 			names = append(names, "tavily")
 
 		case "ollama":
-			c, err := ollama.New(
-				cfg.Ollama.APIKey,
-				cfg.Ollama.BaseURL,
+			opts := []ollama.Option{
 				ollama.WithParams(ollama.Params{
 					MaxResults: cfg.Ollama.Params.MaxResults,
 				}),
-				ollama.WithTimeout(time.Duration(cfg.Ollama.TimeoutSeconds)*time.Second),
-			)
-			if err != nil {
-				log.Fatalf("init %s ollama client: %v", mode, err)
+				ollama.WithTimeout(time.Duration(cfg.Ollama.TimeoutSeconds) * time.Second),
 			}
-			searchers = append(searchers, c)
+			if len(cfg.Ollama.Keys) > 1 {
+				pool, err := ollama.NewPool(cfg.Ollama.Keys, cfg.Ollama.BaseURL, opts...)
+				if err != nil {
+					log.Fatalf("init %s ollama pool: %v", mode, err)
+				}
+				searchers = append(searchers, pool)
+			} else {
+				c, err := ollama.New(cfg.Ollama.Keys[0], cfg.Ollama.BaseURL, opts...)
+				if err != nil {
+					log.Fatalf("init %s ollama client: %v", mode, err)
+				}
+				searchers = append(searchers, c)
+			}
 			names = append(names, "ollama")
 
 		case "grok":
