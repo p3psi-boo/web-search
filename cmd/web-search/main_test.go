@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/toon-format/toon-go"
@@ -88,5 +91,85 @@ func TestEncodeRequestTOON(t *testing.T) {
 	}
 	if decoded != req {
 		t.Fatalf("decoded request mismatch: got %#v want %#v", decoded, req)
+	}
+}
+
+func TestDefaultClientConfigPathUsesXDG(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/tmp/ws-xdg")
+
+	got, err := defaultClientConfigPath()
+	if err != nil {
+		t.Fatalf("defaultClientConfigPath: %v", err)
+	}
+
+	want := filepath.Join("/tmp/ws-xdg", "web-search", "client.toml")
+	if got != want {
+		t.Fatalf("defaultClientConfigPath mismatch: got %q want %q", got, want)
+	}
+}
+
+func TestLoadClientRuntimeConfigFromClientSection(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "client.toml")
+	err := os.WriteFile(configPath, []byte(strings.TrimSpace(`
+		user_token = "root-token"
+		server_url = "http://root:8080"
+
+		[client]
+		user_token = "client-token"
+		server_url = "http://client:8080"
+	`)), 0o644)
+	if err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	t.Setenv("USER_TOKEN", "")
+	t.Setenv("WEB_SEARCH_SERVER_URL", "")
+	t.Setenv("WEB_SEARCH_CLIENT_CONFIG", "")
+
+	cfg, err := loadClientRuntimeConfig(configPath)
+	if err != nil {
+		t.Fatalf("loadClientRuntimeConfig: %v", err)
+	}
+	if cfg.UserToken != "client-token" {
+		t.Fatalf("token mismatch: got %q", cfg.UserToken)
+	}
+	if cfg.ServerURL != "http://client:8080" {
+		t.Fatalf("server URL mismatch: got %q", cfg.ServerURL)
+	}
+}
+
+func TestLoadClientRuntimeConfigEnvOverridesFile(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "client.toml")
+	err := os.WriteFile(configPath, []byte("user_token = \"from-file\"\nserver_url = \"http://from-file:8080\"\n"), 0o644)
+	if err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	t.Setenv("USER_TOKEN", "from-env")
+	t.Setenv("WEB_SEARCH_SERVER_URL", "http://from-env:8080")
+	t.Setenv("WEB_SEARCH_CLIENT_CONFIG", "")
+
+	cfg, err := loadClientRuntimeConfig(configPath)
+	if err != nil {
+		t.Fatalf("loadClientRuntimeConfig: %v", err)
+	}
+	if cfg.UserToken != "from-env" {
+		t.Fatalf("token mismatch: got %q", cfg.UserToken)
+	}
+	if cfg.ServerURL != "http://from-env:8080" {
+		t.Fatalf("server URL mismatch: got %q", cfg.ServerURL)
+	}
+}
+
+func TestLoadClientConfigFileMissingDefaultIsAllowed(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("WEB_SEARCH_CLIENT_CONFIG", "")
+
+	cfg, err := loadClientConfigFile("")
+	if err != nil {
+		t.Fatalf("loadClientConfigFile: %v", err)
+	}
+	if cfg != (clientConfigSection{}) {
+		t.Fatalf("expected empty config, got %#v", cfg)
 	}
 }

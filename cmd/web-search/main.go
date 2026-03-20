@@ -3,15 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/toon-format/toon-go"
 
 	"web-search/internal/api"
@@ -33,6 +36,7 @@ func runSearch(mode string, args []string) {
 	fs.SetOutput(os.Stderr)
 
 	var (
+		configFlag        string
 		queryFlag         string
 		platformFlag      string
 		modelFlag         string
@@ -46,6 +50,7 @@ func runSearch(mode string, args []string) {
 		fullFlag          bool
 		jsonFlag          bool
 	)
+	fs.StringVar(&configFlag, "config", "", "path to client config file (default: $WEB_SEARCH_CLIENT_CONFIG or XDG config path)")
 	fs.StringVar(&queryFlag, "query", "", "search query")
 	fs.StringVar(&platformFlag, "platform", "", "optional platform hint for semantic search")
 	fs.StringVar(&modelFlag, "model", "", "optional model override for semantic search")
@@ -77,7 +82,8 @@ func runSearch(mode string, args []string) {
 		os.Exit(1)
 	}
 
-	base := mustServerBaseURL()
+	clientCfg := mustClientRuntimeConfig(configFlag)
+	base := mustParseServerBaseURL(clientCfg.ServerURL)
 	endpoint := base.ResolveReference(&url.URL{Path: "/search/" + mode})
 	useTOON := shouldUseTOON(mode, jsonFlag)
 
@@ -105,7 +111,7 @@ func runSearch(mode string, args []string) {
 		fatalf("create request: %v", err)
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Authorization", "Bearer "+mustUserToken())
+	req.Header.Set("Authorization", "Bearer "+clientCfg.UserToken)
 	if useTOON {
 		req.Header.Set("Accept", api.ContentTypeTOON)
 	}
@@ -155,8 +161,12 @@ func runRead(args []string) {
 	fs := flag.NewFlagSet("web-search read", flag.ExitOnError)
 	fs.SetOutput(os.Stderr)
 
-	var targetURLFlag string
+	var (
+		configFlag    string
+		targetURLFlag string
+	)
 	fs.StringVar(&targetURLFlag, "url", "", "URL to fetch as markdown/plain text")
+	fs.StringVar(&configFlag, "config", "", "path to client config file (default: $WEB_SEARCH_CLIENT_CONFIG or XDG config path)")
 	fs.Usage = func() {
 		printUsage(os.Stderr)
 	}
@@ -173,7 +183,8 @@ func runRead(args []string) {
 		os.Exit(1)
 	}
 
-	base := mustServerBaseURL()
+	clientCfg := mustClientRuntimeConfig(configFlag)
+	base := mustParseServerBaseURL(clientCfg.ServerURL)
 	endpoint := base.ResolveReference(&url.URL{Path: "/read"})
 	q := endpoint.Query()
 	q.Set("url", targetURL)
@@ -184,7 +195,7 @@ func runRead(args []string) {
 	if err != nil {
 		fatalf("create request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+mustUserToken())
+	req.Header.Set("Authorization", "Bearer "+clientCfg.UserToken)
 	req.Header.Set("Accept", "text/plain, text/markdown; q=0.9, */*; q=0.1")
 
 	resp, err := hc.Do(req)
@@ -215,9 +226,9 @@ func parseCommand(args []string) (string, []string) {
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  web-search keyword [--fast|--full] [--json] [--query QUERY] [--depth basic|advanced] [--max-results N] [--topic general|news|finance] [--time-range day|week|month|year] [--include-answer] [--include-raw] [query]")
-	fmt.Fprintln(w, "  web-search semantic [--fast|--full] [--query QUERY] [--platform PLATFORM] [--model MODEL] [query]")
-	fmt.Fprintln(w, "  web-search read <url>")
+	fmt.Fprintln(w, "  web-search keyword [--config PATH] [--fast|--full] [--json] [--query QUERY] [--depth basic|advanced] [--max-results N] [--topic general|news|finance] [--time-range day|week|month|year] [--include-answer] [--include-raw] [query]")
+	fmt.Fprintln(w, "  web-search semantic [--config PATH] [--fast|--full] [--query QUERY] [--platform PLATFORM] [--model MODEL] [query]")
+	fmt.Fprintln(w, "  web-search read [--config PATH] <url>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "notes:")
 	fmt.Fprintln(w, "  - bare 'web-search QUERY' defaults to keyword search")
@@ -226,6 +237,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  - keyword search uses TOON by default; pass --json to force JSON")
 	fmt.Fprintln(w, "  - read fetches markdown/plain text for a URL via the server")
 	fmt.Fprintln(w, "  - keyword search supports provider-specific options such as tavily depth/topic filters and ollama max-results")
+	fmt.Fprintln(w, "  - client config lookup order: --config, WEB_SEARCH_CLIENT_CONFIG, XDG path (~/.config/web-search/client.toml)")
+	fmt.Fprintln(w, "  - runtime values prefer env vars: USER_TOKEN/WEB_SEARCH_SERVER_URL override config file")
 }
 
 func resolveMode(fast, full bool) string {
@@ -265,19 +278,125 @@ func printRawResponse(r io.Reader) {
 	}
 }
 
-func mustUserToken() string {
-	token := strings.TrimSpace(os.Getenv("USER_TOKEN"))
-	if token == "" {
-		fatalf("USER_TOKEN is required")
-	}
-	return token
+const defaultServerURL = "http://127.0.0.1:8080"
+
+type clientRuntimeConfig struct {
+	UserToken string
+	ServerURL string
 }
 
-func mustServerBaseURL() *url.URL {
+type clientConfigFile struct {
+	UserToken string              `toml:"user_token"`
+	ServerURL string              `toml:"server_url"`
+	Client    clientConfigSection `toml:"client"`
+}
+
+type clientConfigSection struct {
+	UserToken string `toml:"user_token"`
+	ServerURL string `toml:"server_url"`
+}
+
+func mustClientRuntimeConfig(configPathFlag string) clientRuntimeConfig {
+	cfg, err := loadClientRuntimeConfig(configPathFlag)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	return cfg
+}
+
+func loadClientRuntimeConfig(configPathFlag string) (clientRuntimeConfig, error) {
+	fileCfg, err := loadClientConfigFile(configPathFlag)
+	if err != nil {
+		return clientRuntimeConfig{}, err
+	}
+
+	token := strings.TrimSpace(os.Getenv("USER_TOKEN"))
+	if token == "" {
+		token = fileCfg.UserToken
+	}
+	if token == "" {
+		return clientRuntimeConfig{}, fmt.Errorf("USER_TOKEN is required (env USER_TOKEN, config user_token, or [client].user_token)")
+	}
+
 	serverURL := strings.TrimSpace(os.Getenv("WEB_SEARCH_SERVER_URL"))
 	if serverURL == "" {
-		serverURL = "http://127.0.0.1:8080"
+		serverURL = fileCfg.ServerURL
 	}
+	if serverURL == "" {
+		serverURL = defaultServerURL
+	}
+
+	return clientRuntimeConfig{
+		UserToken: token,
+		ServerURL: serverURL,
+	}, nil
+}
+
+func loadClientConfigFile(configPathFlag string) (clientConfigSection, error) {
+	configPath, requireFile, err := resolveClientConfigPath(configPathFlag)
+	if err != nil {
+		return clientConfigSection{}, err
+	}
+	if strings.TrimSpace(configPath) == "" {
+		return clientConfigSection{}, nil
+	}
+
+	b, err := os.ReadFile(configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !requireFile {
+			return clientConfigSection{}, nil
+		}
+		return clientConfigSection{}, fmt.Errorf("read client config %q: %w", configPath, err)
+	}
+
+	var parsed clientConfigFile
+	if err := toml.Unmarshal(b, &parsed); err != nil {
+		return clientConfigSection{}, fmt.Errorf("parse client config %q: %w", configPath, err)
+	}
+
+	cfg := clientConfigSection{
+		UserToken: strings.TrimSpace(parsed.UserToken),
+		ServerURL: strings.TrimSpace(parsed.ServerURL),
+	}
+	if v := strings.TrimSpace(parsed.Client.UserToken); v != "" {
+		cfg.UserToken = v
+	}
+	if v := strings.TrimSpace(parsed.Client.ServerURL); v != "" {
+		cfg.ServerURL = v
+	}
+
+	return cfg, nil
+}
+
+func resolveClientConfigPath(configPathFlag string) (string, bool, error) {
+	if v := strings.TrimSpace(configPathFlag); v != "" {
+		return v, true, nil
+	}
+	if v := strings.TrimSpace(os.Getenv("WEB_SEARCH_CLIENT_CONFIG")); v != "" {
+		return v, true, nil
+	}
+	v, err := defaultClientConfigPath()
+	return v, false, err
+}
+
+func defaultClientConfigPath() (string, error) {
+	if v := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); v != "" {
+		return filepath.Join(v, "web-search", "client.toml"), nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return "", nil
+	}
+
+	return filepath.Join(home, ".config", "web-search", "client.toml"), nil
+}
+
+func mustParseServerBaseURL(serverURL string) *url.URL {
 	base, err := url.Parse(serverURL)
 	if err != nil {
 		fatalf("invalid WEB_SEARCH_SERVER_URL: %v", err)

@@ -80,6 +80,24 @@ USER_TOKEN=your-token web-search semantic "explain quantum computing"
 USER_TOKEN=your-token web-search read https://example.com/article
 ```
 
+#### CLI Client Config (XDG)
+
+`web-search` supports client config lookup in this order:
+
+1. `--config /path/to/client.toml`
+2. `WEB_SEARCH_CLIENT_CONFIG`
+3. `$XDG_CONFIG_HOME/web-search/client.toml` (fallback: `~/.config/web-search/client.toml`)
+
+Runtime env vars still win over file values: `USER_TOKEN` and `WEB_SEARCH_SERVER_URL`.
+
+Example `~/.config/web-search/client.toml`:
+
+```toml
+[client]
+user_token = "your-token"
+server_url = "http://127.0.0.1:8080"
+```
+
 ## API Endpoints
 
 ### `POST /search/keyword`
