@@ -90,6 +90,8 @@ USER_TOKEN=your-token web-search read https://example.com/article
 
 Runtime env vars still win over file values: `USER_TOKEN` and `WEB_SEARCH_SERVER_URL`.
 
+For keyword search, the CLI uses TOON only when `server_url` points to a loopback address such as `127.0.0.1` or `localhost`. Remote servers default to JSON because some HTTP frontends do not reliably handle TOON responses over Go's default client path.
+
 Example `~/.config/web-search/client.toml`:
 
 ```toml

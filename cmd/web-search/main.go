@@ -7,10 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,7 +65,7 @@ func runSearch(mode string, args []string) {
 	fs.BoolVar(&includeRawFlag, "include-raw", false, "keyword search: include raw content when supported")
 	fs.BoolVar(&fastFlag, "fast", false, "return as soon as the first engine succeeds")
 	fs.BoolVar(&fullFlag, "full", false, "wait for all engines and merge their results")
-	fs.BoolVar(&jsonFlag, "json", false, "keyword search: send and receive JSON instead of the default TOON format")
+	fs.BoolVar(&jsonFlag, "json", false, "keyword search: force JSON instead of automatic TOON/JSON selection")
 	fs.Usage = func() {
 		printUsage(os.Stderr)
 	}
@@ -85,7 +88,7 @@ func runSearch(mode string, args []string) {
 	clientCfg := mustClientRuntimeConfig(configFlag)
 	base := mustParseServerBaseURL(clientCfg.ServerURL)
 	endpoint := base.ResolveReference(&url.URL{Path: "/search/" + mode})
-	useTOON := shouldUseTOON(mode, jsonFlag)
+	useTOON := shouldUseTOON(mode, jsonFlag, clientCfg.ServerURL)
 
 	searchReq := api.SearchRequest{
 		Query:         query,
@@ -105,7 +108,6 @@ func runSearch(mode string, args []string) {
 		fatalf("encode request: %v", err)
 	}
 
-	hc := &http.Client{Timeout: 20 * time.Second}
 	req, err := http.NewRequest(http.MethodPost, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		fatalf("create request: %v", err)
@@ -116,24 +118,23 @@ func runSearch(mode string, args []string) {
 		req.Header.Set("Accept", api.ContentTypeTOON)
 	}
 
-	resp, err := hc.Do(req)
+	resp, err := doRequest(req, 20*time.Second)
 	if err != nil {
 		fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		b := truncateBytes(resp.Body, 4096)
 		fatalf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
 	if useTOON {
-		printRawResponse(resp.Body)
+		printRawResponse(bytes.NewReader(resp.Body))
 		return
 	}
 
 	var sr api.SearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&sr); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(resp.Body)).Decode(&sr); err != nil {
 		fatalf("decode response: %v", err)
 	}
 
@@ -190,7 +191,6 @@ func runRead(args []string) {
 	q.Set("url", targetURL)
 	endpoint.RawQuery = q.Encode()
 
-	hc := &http.Client{Timeout: 60 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		fatalf("create request: %v", err)
@@ -198,18 +198,17 @@ func runRead(args []string) {
 	req.Header.Set("Authorization", "Bearer "+clientCfg.UserToken)
 	req.Header.Set("Accept", "text/plain, text/markdown; q=0.9, */*; q=0.1")
 
-	resp, err := hc.Do(req)
+	resp, err := doRequest(req, 60*time.Second)
 	if err != nil {
 		fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		b := truncateBytes(resp.Body, 4096)
 		fatalf("server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
-	printRawResponse(resp.Body)
+	printRawResponse(bytes.NewReader(resp.Body))
 }
 
 func parseCommand(args []string) (string, []string) {
@@ -234,7 +233,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  - bare 'web-search QUERY' defaults to keyword search")
 	fmt.Fprintln(w, "  - search mode defaults to full; use --fast to return on first successful engine")
 	fmt.Fprintln(w, "  - semantic search currently uses grok")
-	fmt.Fprintln(w, "  - keyword search uses TOON by default; pass --json to force JSON")
+	fmt.Fprintln(w, "  - keyword search uses TOON only for loopback servers (127.0.0.1/localhost); remote servers default to JSON")
 	fmt.Fprintln(w, "  - read fetches markdown/plain text for a URL via the server")
 	fmt.Fprintln(w, "  - keyword search supports provider-specific options such as tavily depth/topic filters and ollama max-results")
 	fmt.Fprintln(w, "  - client config lookup order: --config, WEB_SEARCH_CLIENT_CONFIG, XDG path (~/.config/web-search/client.toml)")
@@ -251,8 +250,33 @@ func resolveMode(fast, full bool) string {
 	return ""
 }
 
-func shouldUseTOON(mode string, jsonFlag bool) bool {
-	return mode == "keyword" && !jsonFlag
+func shouldUseTOON(mode string, jsonFlag bool, serverURL string) bool {
+	if mode != "keyword" || jsonFlag {
+		return false
+	}
+	return isLoopbackServerURL(serverURL)
+}
+
+func isLoopbackServerURL(serverURL string) bool {
+	if strings.TrimSpace(serverURL) == "" {
+		return true
+	}
+
+	parsed, err := url.Parse(serverURL)
+	if err != nil {
+		return false
+	}
+
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func encodeRequest(req api.SearchRequest, useTOON bool) ([]byte, string, error) {
@@ -262,6 +286,124 @@ func encodeRequest(req api.SearchRequest, useTOON bool) ([]byte, string, error) 
 	}
 	b, err := json.Marshal(req)
 	return b, "application/json", err
+}
+
+type bufferedResponse struct {
+	StatusCode int
+	Body       []byte
+}
+
+func doRequest(req *http.Request, timeout time.Duration) (bufferedResponse, error) {
+	hc := &http.Client{Timeout: timeout}
+	resp, err := hc.Do(req)
+	if err != nil {
+		if shouldTryCurlFallback(req.URL) {
+			return doCurlRequest(req, timeout)
+		}
+		return bufferedResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return bufferedResponse{}, fmt.Errorf("read response: %w", err)
+	}
+
+	return bufferedResponse{StatusCode: resp.StatusCode, Body: body}, nil
+}
+
+func shouldTryCurlFallback(u *url.URL) bool {
+	return u != nil && !isLoopbackServerURL(u.String())
+}
+
+func doCurlRequest(req *http.Request, timeout time.Duration) (bufferedResponse, error) {
+	if req.URL == nil {
+		return bufferedResponse{}, fmt.Errorf("request URL is required")
+	}
+
+	if _, err := exec.LookPath("curl"); err != nil {
+		return bufferedResponse{}, err
+	}
+
+	args := []string{
+		"-sS",
+		"--http1.1",
+		"-X", req.Method,
+		"--max-time", strconv.FormatInt(int64(timeout/time.Second), 10),
+		"-w", "\n__WEB_SEARCH_STATUS__:%{http_code}",
+	}
+	for name, values := range req.Header {
+		for _, value := range values {
+			args = append(args, "-H", name+": "+value)
+		}
+	}
+
+	stdin, err := requestBodyBytes(req)
+	if err != nil {
+		return bufferedResponse{}, err
+	}
+	if len(stdin) > 0 {
+		args = append(args, "--data-binary", "@-")
+	}
+	args = append(args, req.URL.String())
+
+	cmd := exec.Command("curl", args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return bufferedResponse{}, fmt.Errorf("curl fallback failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+
+	body, statusCode, err := parseCurlOutput(output)
+	if err != nil {
+		return bufferedResponse{}, err
+	}
+	return bufferedResponse{StatusCode: statusCode, Body: body}, nil
+}
+
+func requestBodyBytes(req *http.Request) ([]byte, error) {
+	if req.Body == nil {
+		return nil, nil
+	}
+	if req.GetBody != nil {
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, fmt.Errorf("clone request body: %w", err)
+		}
+		defer body.Close()
+		b, err := io.ReadAll(body)
+		if err != nil {
+			return nil, fmt.Errorf("read request body: %w", err)
+		}
+		return b, nil
+	}
+	b, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read request body: %w", err)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(b))
+	return b, nil
+}
+
+func parseCurlOutput(output []byte) ([]byte, int, error) {
+	marker := []byte("\n__WEB_SEARCH_STATUS__:")
+	idx := bytes.LastIndex(output, marker)
+	if idx < 0 {
+		return nil, 0, fmt.Errorf("curl fallback: missing status marker")
+	}
+	statusText := strings.TrimSpace(string(output[idx+len(marker):]))
+	statusCode, err := strconv.Atoi(statusText)
+	if err != nil {
+		return nil, 0, fmt.Errorf("curl fallback: parse status %q: %w", statusText, err)
+	}
+	return bytes.TrimSuffix(output[:idx], []byte("\n")), statusCode, nil
+}
+
+func truncateBytes(b []byte, limit int) []byte {
+	if len(b) <= limit {
+		return b
+	}
+	return b[:limit]
 }
 
 func printRawResponse(r io.Reader) {

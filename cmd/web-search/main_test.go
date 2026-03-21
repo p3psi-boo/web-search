@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,17 +40,48 @@ func TestParseCommand(t *testing.T) {
 }
 
 func TestShouldUseTOON(t *testing.T) {
-	if !shouldUseTOON("keyword", false) {
-		t.Fatalf("expected keyword search to use TOON by default")
+	if !shouldUseTOON("keyword", false, "http://127.0.0.1:8080") {
+		t.Fatalf("expected loopback keyword search to use TOON by default")
 	}
-	if shouldUseTOON("keyword", true) {
+	if !shouldUseTOON("keyword", false, "http://localhost:8080") {
+		t.Fatalf("expected localhost keyword search to use TOON")
+	}
+	if shouldUseTOON("keyword", false, "https://search.bubu.flandre.net") {
+		t.Fatalf("expected remote keyword search to default to JSON")
+	}
+	if shouldUseTOON("keyword", true, "http://127.0.0.1:8080") {
 		t.Fatalf("expected --json to disable TOON for keyword search")
 	}
-	if shouldUseTOON("semantic", false) {
+	if shouldUseTOON("semantic", false, "http://127.0.0.1:8080") {
 		t.Fatalf("expected semantic search to keep using JSON")
 	}
-	if shouldUseTOON("read", false) {
+	if shouldUseTOON("read", false, "http://127.0.0.1:8080") {
 		t.Fatalf("expected read to avoid TOON request encoding")
+	}
+}
+
+func TestParseCurlOutput(t *testing.T) {
+	body, status, err := parseCurlOutput([]byte("{\"results\":[]}\n__WEB_SEARCH_STATUS__:200"))
+	if err != nil {
+		t.Fatalf("parseCurlOutput: %v", err)
+	}
+	if status != 200 {
+		t.Fatalf("status mismatch: got %d", status)
+	}
+	if !bytes.Equal(body, []byte("{\"results\":[]}")) {
+		t.Fatalf("body mismatch: %q", string(body))
+	}
+}
+
+func TestShouldTryCurlFallback(t *testing.T) {
+	loopbackURL := mustParseURLForTest(t, "http://127.0.0.1:8080/search/keyword")
+	if shouldTryCurlFallback(loopbackURL) {
+		t.Fatalf("expected loopback server to avoid curl fallback")
+	}
+
+	remoteURL := mustParseURLForTest(t, "https://search.bubu.flandre.net/search/keyword")
+	if !shouldTryCurlFallback(remoteURL) {
+		t.Fatalf("expected remote server to allow curl fallback")
 	}
 }
 
@@ -172,4 +205,13 @@ func TestLoadClientConfigFileMissingDefaultIsAllowed(t *testing.T) {
 	if cfg != (clientConfigSection{}) {
 		t.Fatalf("expected empty config, got %#v", cfg)
 	}
+}
+
+func mustParseURLForTest(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse URL %q: %v", raw, err)
+	}
+	return u
 }
